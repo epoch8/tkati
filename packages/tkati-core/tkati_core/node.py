@@ -256,7 +256,17 @@ class _NodeBase:
                 if settings.dlq is not None:
                     dlq = build_producer(settings.dlq)
                     built.callback(dlq.close)
-                producer = build_producer(settings.output, dlq_producer=dlq)
+                producer = build_producer(
+                    settings.output,
+                    dlq_producer=dlq,
+                    dlq_metadata={
+                        "source": {
+                            "type": settings.input.type,
+                            "broker": settings.input.connection.broker,
+                            "topic": settings.input.topic.name,
+                        }
+                    },
+                )
                 built.callback(producer.close)
             consumer = build_consumer(settings.input)
             built.callback(consumer.close)

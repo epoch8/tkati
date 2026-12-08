@@ -1,3 +1,10 @@
+# Unreleased
+
+* **Breaking:** DLQ records now wrap the attempted row under `event` and include
+  the insertion error, failure time, and source/target metadata. Kafka readers
+  must use `event.<field>`; ClickHouse DLQs need the four-column schema in the
+  README. Both Kafka and ClickHouse remain supported DLQ destinations.
+
 # 0.9.0
 
 * New optional `[transform]` section: Python code defining

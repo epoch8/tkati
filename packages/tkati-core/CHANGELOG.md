@@ -1,3 +1,14 @@
+# Unreleased
+
+* Rejected ClickHouse rows now reach Kafka or ClickHouse DLQs as
+  `{event, error, time, metadata}`. Kafka uses nested objects and an ISO UTC
+  timestamp; ClickHouse requires `event String`, `error String`,
+  `time DateTime DEFAULT now()`, and `metadata String`. Failure times are
+  supplied explicitly, and settings-built nodes include source/target metadata
+  without credentials. Update DLQ readers and tables before deployment.
+* Kafka DLQ delivery timeouts now fail the batch instead of silently completing
+  an untracked flush. DLQ sends are tracked and checked by `flush` and `close`.
+
 # 0.11.0
 
 * ClickHouse clients created from settings no longer generate HTTP sessions,

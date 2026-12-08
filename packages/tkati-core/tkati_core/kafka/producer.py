@@ -1,6 +1,9 @@
 """Kafka producer utilities for writing PyArrow tables as messages."""
 
-from typing import TYPE_CHECKING, Literal
+import sys
+from datetime import UTC, datetime
+from itertools import count
+from typing import TYPE_CHECKING, Any, Literal
 
 import orjson
 import pyarrow as pa
@@ -77,6 +80,10 @@ class KafkaProducer(ProducerBase):
         self.topic_name = topic_name
         self.format = format
         self.key_column = key_column
+        # Keep DLQ deliveries separate from the harness's tags, which start
+        # at 1 and increase. An untagged native flush does not report failures.
+        self._dlq_delivery_tags = count(sys.maxsize, -1)
+        self._pending_dlq_tags: list[int] = []
 
         self.wire_type_overrides: dict[str, pa.DataType] = {}
         for field_name, field_type in (output_schema or {}).items():
@@ -188,6 +195,41 @@ class KafkaProducer(ProducerBase):
         with stats.phase("producer/enqueue"):
             self.producer.enqueue(messages, tag or 0)
 
+    def produce_dlq(
+        self,
+        data: pa.Table,
+        *,
+        error: str,
+        error_time: datetime,
+        metadata: dict[str, Any],
+    ) -> None:
+        """Enqueue envelopes whose delivery is checked by `flush` or `close`."""
+        tag = next(self._dlq_delivery_tags)
+        self._pending_dlq_tags.append(tag)
+        if self.format == "arrow-batch":
+            self.produce_arrow(
+                self._dlq_table(
+                    data, error=error, error_time=error_time, metadata=metadata
+                ),
+                tag=tag,
+            )
+            return
+        # Metadata can contain arbitrary JSON, including mixed-type arrays.
+        # Keep the native event JSON intact to preserve its numeric precision.
+        timestamp = error_time.astimezone(UTC).isoformat(timespec="milliseconds")
+        self.produce_pylist(
+            [
+                {
+                    "event": orjson.Fragment(payload),
+                    "error": error,
+                    "time": timestamp.replace("+00:00", "Z"),
+                    "metadata": metadata,
+                }
+                for payload in encode_arrow(data).payloads()
+            ],
+            tag=tag,
+        )
+
     def _serialize_arrow(self, data: pa.Table | pa.RecordBatch) -> EncodedBatch:
         """Encode every row natively, in parallel, with no per-row Python
         objects. Keys are derived natively too, unless the key column's type
@@ -232,6 +274,11 @@ class KafkaProducer(ProducerBase):
         stats = stats if stats is not None else PhaseStats(phases=())
 
         with stats.phase("producer/deliver"):
+            # wait_delivered surfaces asynchronous delivery failures; native
+            # flush alone only waits until messages have succeeded or failed.
+            for tag in self._pending_dlq_tags:
+                self.producer.wait_delivered(tag)
+            self._pending_dlq_tags.clear()
             self.producer.flush()
         logger.debug("Flushed KafkaProducer")
 
@@ -239,5 +286,5 @@ class KafkaProducer(ProducerBase):
         """
         Flush pending messages and release resources.
         """
-        self.producer.flush()
+        self.flush()
         logger.info("Closed KafkaProducer")

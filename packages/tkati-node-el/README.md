@@ -107,6 +107,28 @@ database = "default"
 name     = "traffic_event_dlq"
 ```
 
+The ClickHouse DLQ table has its own schema, independent of the primary table:
+
+```sql
+CREATE TABLE traffic_event_dlq (
+    event String,
+    error String,
+    time DateTime DEFAULT now(),
+    metadata String
+) ENGINE = MergeTree ORDER BY time;
+```
+
+Each rejected row is wrapped as `{event, error, time, metadata}`. `event` is the
+row attempted after any transform; `error` includes the ClickHouse error code;
+`time` records that insertion failure; and `metadata` describes the Kafka
+source and primary ClickHouse destination. Kafka JSON DLQs receive nested
+objects and an ISO 8601 UTC timestamp. ClickHouse stores `event` and `metadata`
+as JSON strings and receives the failure time explicitly, to second precision.
+
+When upgrading an existing DLQ, prepare the new ClickHouse table before
+deployment or update Kafka readers to access the original fields under `event`.
+See the [core DLQ contract](../tkati-core/README.md#dlq-envelope) for details.
+
 ## Transform
 
 An optional `[transform]` section holds Python code that the node runs on every
