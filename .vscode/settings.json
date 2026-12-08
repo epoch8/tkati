@@ -3,6 +3,7 @@
         "."
     ],
     "python.testing.unittestEnabled": false,
+    "python.languageServer": "None",
     "python.testing.pytestEnabled": true,
     "rust-analyzer.linkedProjects": [
         "packages/tkati-core/Cargo.toml"
