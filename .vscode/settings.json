@@ -1,4 +1,6 @@
 {
+    "direnv.restart.automatic": true,
+    "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
     "python.testing.pytestArgs": [
         "."
     ],

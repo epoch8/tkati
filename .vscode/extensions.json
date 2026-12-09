@@ -1,0 +1,17 @@
+{
+    "recommendations": [
+        "mkhl.direnv",
+        "Anthropic.claude-code",
+        "astral-sh.ty",
+        "charliermarsh.ruff",
+        "ms-python.python",
+        "rust-lang.rust-analyzer",
+        "tamasfe.even-better-toml",
+        "mtxr.sqltools",
+        "ultram4rine.sqltools-clickhouse-driver",
+        "typespec.typespec-vscode",
+        "visualjj.visualjj",
+        "jnoortheen.nix-ide",
+        "nefrob.vscode-just-syntax"
+    ]
+}

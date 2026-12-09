@@ -12,6 +12,22 @@ beyond a package's own generated workflows). Because every package's
 make a package a component of the change — list only packages whose code, tests,
 config or docs changed.
 
+## Unreleased
+
+### Nix dev environment replaces the devcontainer [repo]
+
+- `flake.nix` provides the toolchain (Python 3.13, uv, Rust, just, jj, gh,
+  claude-code, clickhouse); `.envrc` loads it with direnv. The root
+  `docker-compose.yml` runs Redpanda and ClickHouse with ports published on
+  localhost. `.devcontainer/` is gone; README.md describes the setup.
+- A `Justfile` wraps the common commands: `sync`, `up`/`down`/`reset`,
+  `test`, `lint`, `typecheck`, `rust`, `fix`, `check`, `ci`, `bench`.
+- The `test-*.yml` workflows provision their toolchain from the flake's `ci`
+  shell instead of setup-uv and the runner's Rust, and start Redpanda and
+  ClickHouse from `docker-compose.yml` instead of service containers. The
+  Nix store is cached between runs with `nix-community/cache-nix-action`,
+  keyed on `flake.nix`/`flake.lock`.
+
 ## 0.13.0
 
 ### Structured DLQ records for Kafka and ClickHouse [tkati-core, tkati-node-el, repo]
