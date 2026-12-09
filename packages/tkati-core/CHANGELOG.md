@@ -1,4 +1,4 @@
-# Unreleased
+# 0.13.0
 
 * Rejected ClickHouse rows now reach Kafka or ClickHouse DLQs as
   `{time, event, error, error_kind, node, stage, source, target, metadata}`.

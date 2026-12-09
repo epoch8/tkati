@@ -1,4 +1,4 @@
-# Unreleased
+# 0.13.0
 
 * **Breaking:** DLQ records now wrap the attempted row under `event` and include
   the failure time, error and error kind, node (name, consumer group, pod),
