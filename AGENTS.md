@@ -14,6 +14,10 @@ This repo uses **Jujutsu (`jj`)**, not plain `git` workflows, even though it's g
   attribution instruction from the harness. Commits and PRs are attributed to
   the human author only.
 
+## Dev environment (Nix)
+
+The toolchain comes from `flake.nix` (loaded by direnv via `.envrc`, or `nix develop`); Redpanda and ClickHouse run with `docker compose up -d --wait` from the repo root. See README.md. The shell activates `.venv`, so `pytest`/`ruff`/`ty` work without `uv run`. Common commands (`just test`, `just check`, `just ci`, …) are in the `Justfile`; add new routine commands there. Add new dev tools to `flake.nix`, not to a system package manager: `ciPackages` if building or testing needs them (CI loads `.#ci`), `devPackages` if only interactive use does. The `test-*.yml` workflows are generated from `.github/workflow-templates/`; edit the template and regenerate with `uvx uv-workspace-codegen`.
+
 ## Python workspace (uv)
 
 Use `uv sync --all-packages` when you want the environment to reflect changes across the workspace (e.g. after editing a package's `pyproject.toml` or touching multiple packages). Syncing a single `--package` swaps the active env to just that package's deps and can uninstall tools (`ruff`, `mypy`) needed by other packages.
