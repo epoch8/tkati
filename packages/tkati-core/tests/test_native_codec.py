@@ -28,31 +28,41 @@ def legacy_encode(table: pa.Table, key_column: str | None) -> list:
 def native_encode(table: pa.Table, key_column: str | None) -> list:
     # Through the producer's own dispatch, so the Python-side key fallback is
     # covered too. Constructing a producer doesn't contact the broker.
-    producer = KafkaProducer({"bootstrap.servers": "localhost:1"}, "unused", key_column=key_column)
+    producer = KafkaProducer(
+        {"bootstrap.servers": "localhost:1"}, "unused", key_column=key_column
+    )
     batch = producer._serialize_arrow(table)
     return list(zip(batch.payloads(), batch.keys(), strict=True))
 
 
 PARITY_TABLES = {
-    "ints": pa.table({
-        "i8": pa.array([-128, 127, None], pa.int8()),
-        "i64": pa.array([-(2**63), 2**63 - 1, 0], pa.int64()),
-        "u64": pa.array([0, 2**64 - 1, None], pa.uint64()),
-        "u32": pa.array([0, 2**32 - 1, 7], pa.uint32()),
-    }),
-    "strings": pa.table({
-        "s": ["plain", 'quote " backslash \\ tab \t newline \n', None],
-        "unicode": ["κόσμε", "emoji 🎉", "\u0000 nul and \u001f unit sep"],
-        "large": pa.array(["a", None, "c"], pa.large_string()),
-    }),
-    "bools_and_nulls": pa.table({
-        "b": [True, False, None],
-        "n": pa.array([None, None, None], pa.null()),
-    }),
-    "nested": pa.table({
-        "l": [[1, 2], [], None],
-        "st": [{"x": 1, "y": "a"}, {"x": None, "y": "b"}, None],
-    }),
+    "ints": pa.table(
+        {
+            "i8": pa.array([-128, 127, None], pa.int8()),
+            "i64": pa.array([-(2**63), 2**63 - 1, 0], pa.int64()),
+            "u64": pa.array([0, 2**64 - 1, None], pa.uint64()),
+            "u32": pa.array([0, 2**32 - 1, 7], pa.uint32()),
+        }
+    ),
+    "strings": pa.table(
+        {
+            "s": ["plain", 'quote " backslash \\ tab \t newline \n', None],
+            "unicode": ["κόσμε", "emoji 🎉", "\u0000 nul and \u001f unit sep"],
+            "large": pa.array(["a", None, "c"], pa.large_string()),
+        }
+    ),
+    "bools_and_nulls": pa.table(
+        {
+            "b": [True, False, None],
+            "n": pa.array([None, None, None], pa.null()),
+        }
+    ),
+    "nested": pa.table(
+        {
+            "l": [[1, 2], [], None],
+            "st": [{"x": 1, "y": "a"}, {"x": None, "y": "b"}, None],
+        }
+    ),
     # Only floats whose repr orjson and the native encoder agree on: they
     # differ on exponent style (1e+16 vs 1.0e16), and float32 is written at
     # its own precision rather than widened to float64 first.
@@ -60,22 +70,33 @@ PARITY_TABLES = {
     # Timestamps without a wire override go out as ISO strings, which must
     # keep datetime.isoformat()'s shape: microseconds only when non-zero, and
     # a +HH:MM offset rather than Z.
-    "timestamps": pa.table({
-        "ms": pa.array([1_700_000_000_123, 1_700_000_000_000, None], pa.timestamp("ms")),
-        "s": pa.array([0, -1, 86_400], pa.timestamp("s")),
-        "us_utc": pa.array([1_700_000_000_123_456, 1, None], pa.timestamp("us", tz="UTC")),
-        # Either side of a DST change, so the offset must be per value.
-        "berlin": pa.array(
-            [1_711_846_799_000, 1_711_846_800_000, None], pa.timestamp("ms", tz="Europe/Berlin")
-        ),
-        "fixed": pa.array([1_700_000_000_000, None, 0], pa.timestamp("ms", tz="-03:30")),
-    }),
-    "nested_timestamp": pa.table({
-        "st": pa.array(
-            [{"t": dt.datetime(2024, 1, 2, 3, 4, 5, 6)}, {"t": None}, None],
-            pa.struct([("t", pa.timestamp("us"))]),
-        ),
-    }),
+    "timestamps": pa.table(
+        {
+            "ms": pa.array(
+                [1_700_000_000_123, 1_700_000_000_000, None], pa.timestamp("ms")
+            ),
+            "s": pa.array([0, -1, 86_400], pa.timestamp("s")),
+            "us_utc": pa.array(
+                [1_700_000_000_123_456, 1, None], pa.timestamp("us", tz="UTC")
+            ),
+            # Either side of a DST change, so the offset must be per value.
+            "berlin": pa.array(
+                [1_711_846_799_000, 1_711_846_800_000, None],
+                pa.timestamp("ms", tz="Europe/Berlin"),
+            ),
+            "fixed": pa.array(
+                [1_700_000_000_000, None, 0], pa.timestamp("ms", tz="-03:30")
+            ),
+        }
+    ),
+    "nested_timestamp": pa.table(
+        {
+            "st": pa.array(
+                [{"t": dt.datetime(2024, 1, 2, 3, 4, 5, 6)}, {"t": None}, None],
+                pa.struct([("t", pa.timestamp("us"))]),
+            ),
+        }
+    ),
 }
 
 
@@ -150,14 +171,18 @@ def test_encoded_batch_from_payloads_round_trips():
 # --- decode ---
 
 WIRE = pa.schema([("id", pa.string()), ("value", pa.int64()), ("ts", pa.int64())])
-INTERNAL = pa.schema([("id", pa.string()), ("value", pa.int64()), ("ts", pa.timestamp("ms"))])
+INTERNAL = pa.schema(
+    [("id", pa.string()), ("value", pa.int64()), ("ts", pa.timestamp("ms"))]
+)
 
 
 def legacy_decode(payloads: list[bytes]) -> pa.Table:
     buffer = BytesIO(b"".join(p + b"\n" for p in payloads))
     return pa_json.read_json(
         buffer,
-        parse_options=pa_json.ParseOptions(explicit_schema=WIRE, unexpected_field_behavior="ignore"),
+        parse_options=pa_json.ParseOptions(
+            explicit_schema=WIRE, unexpected_field_behavior="ignore"
+        ),
     ).cast(INTERNAL)
 
 
@@ -165,7 +190,14 @@ def test_decode_matches_legacy_across_many_blocks():
     """Big enough that parse_ndjson splits it into many blocks parsed on
     different threads; rows must come back complete and in order."""
     payloads = [
-        orjson.dumps({"id": f"k{i}", "value": i, "ts": 1_700_000_000_000 + i, "extra": "x" * (i % 50)})
+        orjson.dumps(
+            {
+                "id": f"k{i}",
+                "value": i,
+                "ts": 1_700_000_000_000 + i,
+                "extra": "x" * (i % 50),
+            }
+        )
         for i in range(60_000)
     ]
     native = parse_ndjson(RawBatch.from_payloads(payloads), WIRE, INTERNAL)
