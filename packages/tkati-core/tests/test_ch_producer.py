@@ -28,10 +28,17 @@ _RETRY_SLEEP = "tkati_core.clickhouse.producer._insert_with_retry.retry.sleep"
 
 
 def _make_arrow_table(n: int = 1) -> pa.Table:
-    return pa.table({"uid": [f"uid-{i}" for i in range(n)], "traffic_in": [100 + i for i in range(n)]})
+    return pa.table(
+        {
+            "uid": [f"uid-{i}" for i in range(n)],
+            "traffic_in": [100 + i for i in range(n)],
+        }
+    )
 
 
-def _ch_data_error(code: int = 376, name: str = "CANNOT_PARSE_UUID") -> ch_exc.DatabaseError:
+def _ch_data_error(
+    code: int = 376, name: str = "CANNOT_PARSE_UUID"
+) -> ch_exc.DatabaseError:
     """What the driver raises when the server rejects the rows. The class carries
     no meaning, the `code` does: `HttpClient._error_handler` picks `DatabaseError`
     or `OperationalError` by whether the request was retried."""
@@ -69,7 +76,9 @@ def test_timeout_after_commit_retries_without_duplicate_or_session_lock() -> Non
     def discover(client: Client, tz_source: str) -> None:
         client.server_settings = {
             "insert_deduplicate": SettingDef("insert_deduplicate", "0", 0),
-            "insert_deduplication_token": SettingDef("insert_deduplication_token", "", 0),
+            "insert_deduplication_token": SettingDef(
+                "insert_deduplication_token", "", 0
+            ),
         }
 
     def request(method: str, url: str, **kwargs) -> HTTPResponse:
@@ -93,7 +102,9 @@ def test_timeout_after_commit_retries_without_duplicate_or_session_lock() -> Non
             raise ProtocolError("Connection aborted.", TimeoutError("timed out"))
         # A completed ClickHouse response includes final HTTP headers. The
         # driver treats a headerless response as a connection closed mid-reply.
-        return HTTPResponse(status=200, headers={"Content-Type": "text/plain; charset=UTF-8"}, body=b"")
+        return HTTPResponse(
+            status=200, headers={"Content-Type": "text/plain; charset=UTF-8"}, body=b""
+        )
 
     with (
         patch.object(Client, "_init_common_settings", new=discover),
@@ -183,7 +194,9 @@ def test_produce_pylist_reuses_token_across_retries() -> None:
         (ValueError("boom"), False),
     ],
 )
-def test_is_data_error_keys_off_the_server_code(err: BaseException, expected: bool) -> None:
+def test_is_data_error_keys_off_the_server_code(
+    err: BaseException, expected: bool
+) -> None:
     """The exception class says nothing; the ClickHouse error code says everything."""
     assert _is_data_error(err) is expected
     assert 53 not in CH_DATA_ERROR_CODES
@@ -197,7 +210,12 @@ def test_a_data_error_is_not_retried() -> None:
 
     with patch(_RETRY_SLEEP) as sleep:
         with pytest.raises(ch_exc.DatabaseError):
-            _insert_with_retry(ch_client=ch_client, table="traffic_event", arrow_table=_make_arrow_table(), deduplication_token="insert-1")
+            _insert_with_retry(
+                ch_client=ch_client,
+                table="traffic_event",
+                arrow_table=_make_arrow_table(),
+                deduplication_token="insert-1",
+            )
 
     assert ch_client.insert_arrow.call_count == 1
     sleep.assert_not_called()
@@ -215,7 +233,12 @@ def test_insert_retry_on_non_data_error() -> None:
     ]
 
     with patch(_RETRY_SLEEP):
-        _insert_with_retry(ch_client=ch_client, table="traffic_event", arrow_table=arrow_table, deduplication_token="insert-1")
+        _insert_with_retry(
+            ch_client=ch_client,
+            table="traffic_event",
+            arrow_table=arrow_table,
+            deduplication_token="insert-1",
+        )
 
     assert ch_client.insert_arrow.call_count == 3
 
@@ -229,7 +252,12 @@ def test_insert_retry_all_fail() -> None:
 
     with patch(_RETRY_SLEEP):
         with pytest.raises(ch_exc.OperationalError, match="Connection refused"):
-            _insert_with_retry(ch_client=ch_client, table="traffic_event", arrow_table=arrow_table, deduplication_token="insert-1")
+            _insert_with_retry(
+                ch_client=ch_client,
+                table="traffic_event",
+                arrow_table=arrow_table,
+                deduplication_token="insert-1",
+            )
 
     assert ch_client.insert_arrow.call_count == 3
 
@@ -246,7 +274,12 @@ def test_fallback_all_succeed() -> None:
 
     ch_client.insert_arrow.side_effect = insert_side_effect
 
-    ch_producer = ClickhouseProducer(ch_client=ch_client, table="traffic_event", dlq_producer=dlq_producer, split_factor=2)
+    ch_producer = ClickhouseProducer(
+        ch_client=ch_client,
+        table="traffic_event",
+        dlq_producer=dlq_producer,
+        split_factor=2,
+    )
 
     with patch(_RETRY_SLEEP) as sleep:
         ch_producer.produce_arrow(arrow_table)
@@ -289,7 +322,9 @@ def test_data_error_without_dlq_raises() -> None:
     ch_client = MagicMock()
     ch_client.insert_arrow.side_effect = _ch_data_error()
 
-    ch_producer = ClickhouseProducer(ch_client=ch_client, table="traffic_event", dlq_producer=None)
+    ch_producer = ClickhouseProducer(
+        ch_client=ch_client, table="traffic_event", dlq_producer=None
+    )
 
     with pytest.raises(ch_exc.DatabaseError, match="Cannot parse uuid"):
         ch_producer.produce_arrow(_make_arrow_table(2))
@@ -345,7 +380,10 @@ def test_data_error_splits_without_sleeping() -> None:
     ch_client.insert_arrow.side_effect = insert_side_effect
 
     producer = ClickhouseProducer(
-        ch_client=ch_client, table="traffic_event", dlq_producer=dlq_producer, split_factor=10
+        ch_client=ch_client,
+        table="traffic_event",
+        dlq_producer=dlq_producer,
+        split_factor=10,
     )
 
     with patch(_RETRY_SLEEP) as sleep:
@@ -353,7 +391,9 @@ def test_data_error_splits_without_sleeping() -> None:
 
     sleep.assert_not_called()
     dlq_producer.produce_arrow.assert_called_once()
-    assert dlq_producer.produce_arrow.call_args[0][0].column("uid")[0].as_py() == "uid-7"
+    assert (
+        dlq_producer.produce_arrow.call_args[0][0].column("uid")[0].as_py() == "uid-7"
+    )
     dlq_producer.flush.assert_called_once()
 
 
@@ -365,7 +405,10 @@ def test_connection_error_is_retried_then_fails_the_batch() -> None:
     ch_client.insert_arrow.side_effect = _ch_transport_error()
 
     producer = ClickhouseProducer(
-        ch_client=ch_client, table="traffic_event", dlq_producer=dlq_producer, split_factor=2
+        ch_client=ch_client,
+        table="traffic_event",
+        dlq_producer=dlq_producer,
+        split_factor=2,
     )
 
     with patch(_RETRY_SLEEP):
@@ -383,7 +426,8 @@ def test_error_without_a_code_fails_the_batch() -> None:
     ch_client = MagicMock()
     dlq_producer = MagicMock()
     ch_client.insert_arrow.side_effect = ch_exc.DatabaseError(
-        "The ClickHouse server returned an error (for url http://localhost:8123)", code=None
+        "The ClickHouse server returned an error (for url http://localhost:8123)",
+        code=None,
     )
 
     producer = ClickhouseProducer(
@@ -415,7 +459,10 @@ def test_non_data_error_mid_descent_aborts_the_whole_descent() -> None:
     ch_client.insert_arrow.side_effect = insert_side_effect
 
     producer = ClickhouseProducer(
-        ch_client=ch_client, table="traffic_event", dlq_producer=dlq_producer, split_factor=2
+        ch_client=ch_client,
+        table="traffic_event",
+        dlq_producer=dlq_producer,
+        split_factor=2,
     )
 
     with patch(_RETRY_SLEEP):
@@ -425,7 +472,9 @@ def test_non_data_error_mid_descent_aborts_the_whole_descent() -> None:
     # uid-0 was isolated and filed before CH went away; uid-2 and uid-3 were
     # never reached as singles.
     assert dlq_producer.produce_arrow.call_count == 1
-    assert dlq_producer.produce_arrow.call_args[0][0].column("uid")[0].as_py() == "uid-0"
+    assert (
+        dlq_producer.produce_arrow.call_args[0][0].column("uid")[0].as_py() == "uid-0"
+    )
     dlq_producer.flush.assert_not_called()
 
     # uid-1 still gets its 3 attempts at that node: a blip mid-descent may pass,
@@ -444,7 +493,9 @@ def test_ch_producer_success_no_dlq_call() -> None:
     dlq_producer = MagicMock()
     arrow_table = _make_arrow_table(3)
 
-    producer = ClickhouseProducer(ch_client=ch_client, table="traffic_event", dlq_producer=dlq_producer)
+    producer = ClickhouseProducer(
+        ch_client=ch_client, table="traffic_event", dlq_producer=dlq_producer
+    )
     producer.produce_arrow(arrow_table)
 
     ch_client.insert_arrow.assert_called_once()
@@ -459,7 +510,9 @@ def test_ch_producer_failure_with_dlq() -> None:
     arrow_table = _make_arrow_table(1)
     ch_client.insert_arrow.side_effect = _ch_data_error()
 
-    producer = ClickhouseProducer(ch_client=ch_client, table="traffic_event", dlq_producer=dlq_producer)
+    producer = ClickhouseProducer(
+        ch_client=ch_client, table="traffic_event", dlq_producer=dlq_producer
+    )
 
     producer.produce_arrow(arrow_table)
 
@@ -473,9 +526,14 @@ def test_ch_producer_failure_without_dlq_raises() -> None:
     arrow_table = _make_arrow_table(1)
     ch_client.insert_arrow.side_effect = _ch_transport_error()
 
-    producer = ClickhouseProducer(ch_client=ch_client, table="traffic_event", dlq_producer=None)
+    producer = ClickhouseProducer(
+        ch_client=ch_client, table="traffic_event", dlq_producer=None
+    )
 
-    with patch(_RETRY_SLEEP), pytest.raises(ch_exc.OperationalError, match="Connection refused"):
+    with (
+        patch(_RETRY_SLEEP),
+        pytest.raises(ch_exc.OperationalError, match="Connection refused"),
+    ):
         producer.produce_arrow(arrow_table)
 
 
@@ -487,7 +545,9 @@ def test_ch_producer_as_dlq_for_another_ch_producer() -> None:
 
     primary_ch_client.insert_arrow.side_effect = _ch_data_error()
 
-    dlq_producer = ClickhouseProducer(ch_client=dlq_ch_client, table="traffic_event_dlq")
+    dlq_producer = ClickhouseProducer(
+        ch_client=dlq_ch_client, table="traffic_event_dlq"
+    )
     producer = ClickhouseProducer(
         ch_client=primary_ch_client, table="traffic_event", dlq_producer=dlq_producer
     )

@@ -98,7 +98,10 @@ def create_app(list_flows: Callable[[], dict[str, Path]]) -> FastAPI:
     @app.get("/api/flows")
     def flows() -> list[dict[str, str]]:
         resolved = _list_flows(list_flows)
-        return [{"id": flow_id, "name": flow_id} for flow_id in sorted(resolved, key=str.lower)]
+        return [
+            {"id": flow_id, "name": flow_id}
+            for flow_id in sorted(resolved, key=str.lower)
+        ]
 
     @app.get("/api/flows/{flow_id}/graph")
     def graph(flow_id: str) -> dict[str, Any]:

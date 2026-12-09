@@ -151,7 +151,9 @@ def main() -> None:
     finally:
         admin.delete_topics([input_topic])
 
-    print(f"{args.messages} messages, batch_size={args.batch_size}, best of {args.repeat}:")
+    print(
+        f"{args.messages} messages, batch_size={args.batch_size}, best of {args.repeat}:"
+    )
     base = max(results["sync"])
     for mode in modes:
         best = max(results[mode])

@@ -115,7 +115,10 @@ def _insert_with_retry(
     ch_client.insert_arrow(
         table=table,
         arrow_table=arrow_table,
-        settings={"insert_deduplicate": 1, "insert_deduplication_token": deduplication_token},
+        settings={
+            "insert_deduplicate": 1,
+            "insert_deduplication_token": deduplication_token,
+        },
     )
 
 

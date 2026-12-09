@@ -97,9 +97,7 @@ def ch_client(test_settings: AppSettings) -> Generator[ch_driver.Client]:
 
 
 @pytest.fixture(scope="function")
-def ch_table(
-    test_settings: AppSettings, ch_client: ch_driver.Client
-) -> Generator[str]:
+def ch_table(test_settings: AppSettings, ch_client: ch_driver.Client) -> Generator[str]:
     """Creates the output table against the real ClickHouse instance and drops it afterward."""
     assert isinstance(test_settings.output, ClickHouseOutputSettings)
     table_settings = test_settings.output.table
@@ -216,7 +214,10 @@ def kafka_topics(
 ) -> Generator[None]:
     """Creates the input and output topics for kafka_test_settings and deletes them afterward."""
     assert isinstance(kafka_test_settings.output, KafkaOutputSettings)
-    topics = [kafka_test_settings.input.topic.name, kafka_test_settings.output.topic.name]
+    topics = [
+        kafka_test_settings.input.topic.name,
+        kafka_test_settings.output.topic.name,
+    ]
     fs = kafka_admin_client.create_topics(
         [NewTopic(name, num_partitions=1, replication_factor=1) for name in topics]
     )
