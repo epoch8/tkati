@@ -16,7 +16,7 @@ tkati-node-dedup = { workspace = true }
 tkati-dashboard = { workspace = true }
 
 [dependency-groups]
-dev = ["pytest>=9.0.3", "ruff>=0.15.17", "ty>=0.0.69"]
+dev = ["pytest>=9.0.3", "ruff>=0.15.17", "ty>=1.3.0"]
 
 [tool.ruff.lint]
 preview = true
