@@ -1,11 +1,9 @@
 from datetime import UTC, datetime
-from typing import Any
 from uuid import uuid4
 
 import clickhouse_connect as ch
 import clickhouse_connect.driver as ch_driver
 import clickhouse_connect.driver.exceptions as ch_exc
-import orjson
 import pyarrow as pa
 from loguru import logger
 from tenacity import (
@@ -18,6 +16,7 @@ from tenacity import (
 
 from tkati_core._native import encode_arrow
 from tkati_core.clickhouse.settings import ClickHouseOutputSettings
+from tkati_core.dlq import DlqContext, DlqTarget, Stage, dlq_envelope_table
 from tkati_core.producer import Producer
 from tkati_core.stats import PhaseStats
 
@@ -91,6 +90,14 @@ def _describe(err: BaseException) -> str:
     return str(err)
 
 
+def _error_kind(err: BaseException) -> str:
+    """The class of `err`, for grouping DLQ records: the ClickHouse code and
+    name when there is one, the exception type otherwise."""
+    if isinstance(err, ch_exc.Error) and err.code is not None:
+        return f"{err.code} {err.name or '?'}"
+    return type(err).__name__
+
+
 def log_retry_attempt(retry_state: RetryCallState) -> None:
     exc = retry_state.outcome.exception() if retry_state.outcome is not None else None
     logger.warning(
@@ -137,7 +144,7 @@ def _insert_with_dlq_fallback(
     dlq_producer: Producer,
     split_factor: int,
     deduplication_token: str,
-    dlq_metadata: dict[str, Any] | None = None,
+    dlq_context: DlqContext | None = None,
 ) -> None:
     try:
         _insert_with_retry(
@@ -166,8 +173,10 @@ def _insert_with_dlq_fallback(
             dlq_producer.produce_dlq(
                 table,
                 error=_describe(err),
+                error_kind=_error_kind(err),
                 error_time=error_time,
-                metadata=dlq_metadata if dlq_metadata is not None else {},
+                stage="produce",
+                context=dlq_context if dlq_context is not None else DlqContext(),
             )
             return
         chunk_size = max(1, len(table) // split_factor)
@@ -183,7 +192,7 @@ def _insert_with_dlq_fallback(
                 dlq_producer,
                 split_factor,
                 f"{deduplication_token}/{i}",
-                dlq_metadata=dlq_metadata,
+                dlq_context=dlq_context,
             )
 
 
@@ -194,20 +203,20 @@ class ClickhouseProducer(Producer):
         table: str,
         dlq_producer: Producer | None = None,
         split_factor: int = 10,
-        dlq_metadata: dict[str, Any] | None = None,
+        dlq_context: DlqContext | None = None,
     ) -> None:
         self._ch_client = ch_client
         self._table = table
         self._dlq_producer = dlq_producer
         self._split_factor = split_factor
-        self._dlq_metadata = dict(dlq_metadata) if dlq_metadata is not None else {}
+        self._dlq_context = dlq_context if dlq_context is not None else DlqContext()
 
     @classmethod
     def from_output_settings(
         cls,
         settings: ClickHouseOutputSettings,
         dlq_producer: Producer | None = None,
-        dlq_metadata: dict[str, Any] | None = None,
+        dlq_context: DlqContext | None = None,
     ) -> "ClickhouseProducer":
         ch_client = ch.get_client(
             host=settings.connection.host,
@@ -225,16 +234,16 @@ class ClickhouseProducer(Producer):
             table=settings.table.name,
             dlq_producer=dlq_producer,
             split_factor=settings.dlq_split_factor,
-            dlq_metadata={
-                **(dlq_metadata or {}),
-                "target": {
-                    "type": settings.type,
-                    "host": settings.connection.host,
-                    "port": settings.connection.port,
-                    "database": settings.table.database,
-                    "table": settings.table.name,
-                },
-            },
+            # The failed primary output, never the DLQ's own destination.
+            dlq_context=(dlq_context or DlqContext()).with_target(
+                DlqTarget(
+                    type=settings.type,
+                    host=settings.connection.host,
+                    port=settings.connection.port,
+                    database=settings.table.database,
+                    table=settings.table.name,
+                )
+            ),
         )
 
     def produce_arrow(
@@ -278,7 +287,7 @@ class ClickhouseProducer(Producer):
                     dlq_producer=self._dlq_producer,
                     split_factor=self._split_factor,
                     deduplication_token=deduplication_token,
-                    dlq_metadata=self._dlq_metadata,
+                    dlq_context=self._dlq_context,
                 )
                 self._dlq_producer.flush()
 
@@ -298,33 +307,43 @@ class ClickhouseProducer(Producer):
         data: pa.Table,
         *,
         error: str,
+        error_kind: str,
         error_time: datetime,
-        metadata: dict[str, Any],
+        stage: Stage,
+        context: DlqContext,
     ) -> None:
-        """Write a DLQ envelope to String/String/DateTime/String columns.
+        """Write the Arrow envelope, with `node`, `source` and `target` as named
+        tuples, but `time` as a DateTime and `event` as JSON text.
 
         Serialize events directly from Arrow, without Python type inference
         or a JSON decode/re-encode that could lose numeric precision.
-        `time` is the primary insertion's failure time, truncated to seconds
-        for a ClickHouse DateTime, even when the column has DEFAULT now().
+        `time` is the failure time, truncated to seconds for a ClickHouse
+        DateTime, even when the column has DEFAULT now(). ClickHouse tuples
+        are not nullable, so an unknown part arrives as empty values.
         """
-        timestamp = error_time.astimezone(UTC).replace(microsecond=0)
-        metadata_json = orjson.dumps(metadata).decode()
-        self.produce_arrow(
-            pa.table(
-                {
-                    "event": pa.array(
-                        [payload.decode() for payload in encode_arrow(data).payloads()],
-                        type=pa.string(),
-                    ),
-                    "error": pa.array([error] * len(data), type=pa.string()),
-                    "time": pa.array(
-                        [timestamp] * len(data), type=pa.timestamp("s", tz="UTC")
-                    ),
-                    "metadata": pa.array([metadata_json] * len(data), type=pa.string()),
-                }
-            )
+        table = dlq_envelope_table(
+            data,
+            time=error_time,
+            error=error,
+            error_kind=error_kind,
+            stage=stage,
+            context=context,
         )
+        timestamp = error_time.astimezone(UTC).replace(microsecond=0)
+        table = table.set_column(
+            table.schema.get_field_index("time"),
+            "time",
+            pa.array([timestamp] * len(data), type=pa.timestamp("s", tz="UTC")),
+        )
+        table = table.set_column(
+            table.schema.get_field_index("event"),
+            "event",
+            pa.array(
+                [payload.decode() for payload in encode_arrow(data).payloads()],
+                type=pa.string(),
+            ),
+        )
+        self.produce_arrow(table)
 
     def wait_delivered(self, tag: int, timeout: float | None = None) -> bool:
         """Always True: an insert has either succeeded or raised by the time

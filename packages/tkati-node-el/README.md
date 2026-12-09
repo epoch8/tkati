@@ -111,19 +111,36 @@ The ClickHouse DLQ table has its own schema, independent of the primary table:
 
 ```sql
 CREATE TABLE traffic_event_dlq (
+    time DateTime DEFAULT now(),
     event String,
     error String,
-    time DateTime DEFAULT now(),
+    error_kind LowCardinality(String),
+    node Tuple(name String, group String, instance String),
+    stage LowCardinality(String),
+    source Tuple(type String, broker String, topic String),
+    target Tuple(type String, host String, port Int64, database String, table String),
     metadata String
-) ENGINE = MergeTree ORDER BY time;
+) ENGINE = MergeTree ORDER BY (node.name, time);
 ```
 
-Each rejected row is wrapped as `{event, error, time, metadata}`. `event` is the
-row attempted after any transform; `error` includes the ClickHouse error code;
-`time` records that insertion failure; and `metadata` describes the Kafka
-source and primary ClickHouse destination. Kafka JSON DLQs receive nested
-objects and an ISO 8601 UTC timestamp. ClickHouse stores `event` and `metadata`
-as JSON strings and receives the failure time explicitly, to second precision.
+Each rejected row is wrapped as `{time, event, error, error_kind, node, stage,
+source, target, metadata}`. `time` records the failure; `event` is the row
+attempted after any transform; `error` is the full message and `error_kind` its
+ClickHouse code and name, to group by; `node` names the node, its consumer group
+and its pod; `stage` is the step that failed (`produce` for rows ClickHouse
+rejects); `source`/`target` describe the Kafka input and the primary ClickHouse
+table; and `metadata` is a JSON object for anything else. Kafka JSON DLQs
+receive nested objects and an ISO 8601 UTC timestamp. ClickHouse stores `node`,
+`source` and `target` as named tuples (`WHERE node.name = 'el-traffic'`),
+`event` and `metadata` as JSON strings, and the failure time explicitly, to
+second precision.
+
+The node's name defaults to `consumer.group_id`; set it with:
+
+```toml
+[node]
+name = "el-traffic"
+```
 
 When upgrading an existing DLQ, prepare the new ClickHouse table before
 deployment or update Kafka readers to access the original fields under `event`.

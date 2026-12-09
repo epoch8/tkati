@@ -435,8 +435,8 @@ producer = build_producer(settings.output)
 for the `"kafka"` output kind, which has no DLQ-fallback logic of its own). The
 recursive-split batch size for that fallback comes from `settings.dlq_split_factor`
 (a field on `ClickHouseOutputSettings` itself), not from a separate parameter.
-The optional `dlq_metadata` kwarg carries additional context for rejected rows;
-it is forwarded to the ClickHouse output producer.
+The optional `dlq_context` kwarg (a `tkati_core.dlq.DlqContext`) describes
+where rejected rows come from; it is forwarded to the ClickHouse output producer.
 
 ### ClickHouse insert failures: bad rows versus a bad server
 
@@ -467,67 +467,95 @@ change the policy — for example `|= {53}` to quarantine type mismatches too. S
 ### DLQ envelope
 
 Kafka and ClickHouse are both supported as `[dlq]` destinations. Each rejected
-row is wrapped in four fields:
+row is wrapped in nine fields, in this order:
 
 ```json
 {
+  "time": "2026-12-08T12:34:56.789Z",
   "event": {"uid": "not-a-uuid", "traffic_in": 100},
   "error": "Cannot parse uuid 'not-a-uuid' [code 376 CANNOT_PARSE_UUID]",
-  "time": "2026-12-08T12:34:56.789Z",
-  "metadata": {
-    "source": {"type": "kafka", "broker": "kafka:9092", "topic": "events"},
-    "target": {"type": "clickhouse", "host": "clickhouse", "port": 8123, "database": "default", "table": "events"}
-  }
+  "error_kind": "376 CANNOT_PARSE_UUID",
+  "node": {"name": "el-traffic", "group": "el-traffic", "instance": "el-traffic-7d9f-x2k"},
+  "stage": "produce",
+  "source": {"type": "kafka", "broker": "kafka:9092", "topic": "events"},
+  "target": {"type": "clickhouse", "host": "clickhouse", "port": 8123, "database": "default", "table": "events"},
+  "metadata": {}
 }
 ```
 
-`event` is the row that failed insertion, after any transformations, with its
-nulls and nested values preserved. `error` describes the individual row's
-rejection, including its ClickHouse code. `time` is captured at that failure;
-an event's own time, if present, stays inside `event`.
+- `time` is captured at the failure; an event's own time stays inside `event`.
+- `event` is the row that failed, after any transformations, with its nulls
+  and nested values preserved.
+- `error` is the full message, including the offending value and the
+  ClickHouse code. `error_kind` is the class to group by: the ClickHouse code
+  and name, or the exception type for other failures.
+- `node` is the node's name (`[node] name`, defaulting to the consumer group),
+  its consumer group, and its instance (the hostname, which is the pod name
+  under Kubernetes).
+- `stage` is the step that failed: `parse`, `transform` or `produce`. Only
+  `produce` (rows ClickHouse rejects) is sent today.
+- `source` is the Kafka input; `target` is the failed primary output, never
+  the DLQ itself. Credentials and Kafka client configuration are not copied.
+- `metadata` is a JSON object for any further context, `{}` when there is none.
 
-Kafka's JSON DLQ uses nested `event` and `metadata` objects and an ISO 8601 UTC
-time with milliseconds. Its metadata supports arbitrary JSON values.
-`format = "arrow-batch"` keeps the nested fields in
-Arrow IPC and uses the same ISO string for the envelope's time.
+`node`, `source` and `target` have fixed shapes (`tkati_core.dlq`) and are null
+when unknown. Kafka's JSON DLQ nests them and `metadata` as objects.
+`format = "arrow-batch"` keeps `node`, `source` and `target` as Arrow structs
+with a declared schema, `metadata` as JSON text, and `time` as the same ISO
+string, so the schema never depends on the content.
 
-A ClickHouse DLQ stores `event` and `metadata` as JSON text in `String` columns,
-and explicitly inserts the failure time in UTC, truncated to seconds:
+A ClickHouse DLQ stores `node`, `source` and `target` as named tuples, `event`
+and `metadata` as JSON text, and the failure time explicitly, in UTC,
+truncated to seconds:
 
 ```sql
 CREATE TABLE traffic_event_dlq (
+    time DateTime DEFAULT now(),
     event String,
     error String,
-    time DateTime DEFAULT now(),
+    error_kind LowCardinality(String),
+    node Tuple(name String, group String, instance String),
+    stage LowCardinality(String),
+    source Tuple(type String, broker String, topic String),
+    target Tuple(type String, host String, port Int64, database String, table String),
     metadata String
-) ENGINE = MergeTree ORDER BY time;
+) ENGINE = MergeTree ORDER BY (node.name, time);
 ```
 
-The `DEFAULT` remains useful for other writers; tkati supplies the original
-failure time rather than relying on the later DLQ insertion time.
+ClickHouse tuples are not nullable, so an unknown `node`, `source` or `target`
+arrives as empty values. The `DEFAULT` on `time` remains useful for other
+writers; tkati supplies the original failure time. Typical queries:
 
-`SyncNode.from_settings` and `PipelinedNode.from_settings` supply the input
-broker/topic as `metadata.source`. `ClickhouseProducer.from_output_settings`
-adds `metadata.target` from the failed primary output, never the DLQ target.
-Credentials and Kafka client configuration are not copied into metadata.
-`build_producer` and the ClickHouse factory/constructor accept an optional
-`dlq_metadata` dictionary for additional context. Direct construction without
-context uses `{}`; the output settings factory alone supplies only the target.
+```sql
+-- kinds of error first seen in the last day
+SELECT node.name, stage, error_kind, min(time) AS first_seen, count()
+FROM traffic_event_dlq GROUP BY ALL HAVING first_seen > now() - INTERVAL 1 DAY;
 
-`Producer.produce_dlq(data, *, error, error_time, metadata)` provides the common
-envelope operation. `error_time` must be an aware datetime. Custom producers
-inherit the nested Arrow representation and can override it for their storage
-schema. The caller must flush the DLQ before committing the source batch.
+-- one node's errors, by kind
+SELECT error_kind, count(), any(error), any(event)
+FROM traffic_event_dlq WHERE node.name = 'el-traffic' GROUP BY error_kind;
+```
+
+`SyncNode.from_settings` and `PipelinedNode.from_settings` supply `node` and
+`source`; `ClickhouseProducer.from_output_settings` adds `target`. A producer
+constructed directly without a `dlq_context` leaves all three null.
+`DlqContext.metadata` sets `metadata`.
+
+`Producer.produce_dlq(data, *, error, error_kind, error_time, stage, context)`
+provides the common envelope operation. `error_time` must be an aware datetime.
+Custom producers inherit the Arrow representation and can override it for
+their storage schema. The caller must flush the DLQ before committing the
+source batch.
 
 **Migration:** older DLQ messages contained the event fields at the root.
 Update Kafka readers to use `event.<field>` and adjust any DLQ topic schema or
-key column configuration to the envelope. Prepare the four-column ClickHouse
+key column configuration to the envelope. Prepare the nine-column ClickHouse
 table before deploying and point `[dlq.table]` at it; the application does not
 alter external tables or rewrite older records. DLQ delivery remains
-at-least-once, and a DLQ write or flush failure leaves the input uncommitted.
-Kafka DLQ sends are delivery-tracked: `flush()` and `close()` check their
-delivery reports and raise on asynchronous failures such as delivery timeouts.
-See `design-docs/2026-12-08-dlq-envelope.md`.
+at-least-once, so a failure can appear more than once, and a DLQ write or flush
+failure leaves the input uncommitted. Kafka DLQ sends are delivery-tracked:
+`flush()` and `close()` check their delivery reports and raise on asynchronous
+failures such as delivery timeouts. See `design-docs/2026-12-08-dlq-envelope.md`.
 
 ### ClickHouse sessions and insert deduplication
 

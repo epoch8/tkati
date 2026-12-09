@@ -3,6 +3,7 @@
 Uses the same localhost Redpanda and ClickHouse services as package CI.
 """
 
+import socket
 import time
 from collections.abc import Generator
 from contextlib import ExitStack
@@ -24,6 +25,18 @@ from tkati_core.clickhouse.settings import (
 from tkati_core.kafka.settings import KafkaInputSettings, KafkaOutputSettings
 from tkati_core.metrics import MetricsSettings
 from tkati_core.settings import NodeSettings, PipelineSettings
+
+_FIELDS = [
+    "time",
+    "event",
+    "error",
+    "error_kind",
+    "node",
+    "stage",
+    "source",
+    "target",
+    "metadata",
+]
 
 
 @pytest.fixture
@@ -60,8 +73,15 @@ def dlq_tables(
         cleanup.callback(client.command, f"DROP TABLE {output.table.name}")
         client.command(
             f"CREATE TABLE {dlq.table.name} "
-            "(event String, error String, time DateTime DEFAULT now(), metadata String) "
-            "ENGINE = MergeTree ORDER BY time"
+            "(time DateTime DEFAULT now(), event String, error String, "
+            "error_kind LowCardinality(String), "
+            "node Tuple(name String, group String, instance String), "
+            "stage LowCardinality(String), "
+            "source Tuple(type String, broker String, topic String), "
+            "target Tuple(type String, host String, port Int64, "
+            "database String, table String), "
+            "metadata String) "
+            "ENGINE = MergeTree ORDER BY (node.name, time)"
         )
         cleanup.callback(client.command, f"DROP TABLE {dlq.table.name}")
         yield client, output, dlq
@@ -129,16 +149,23 @@ def test_rejected_event_round_trips_through_real_dlq(
 
     if dlq_kind == "clickhouse":
         result = client.query(
-            f"SELECT event, error, toUnixTimestamp(time), metadata FROM {ch_dlq.table.name}"
+            "SELECT toUnixTimestamp(time), event, error, error_kind, node, stage, "
+            "source, target, metadata "
+            f"FROM {ch_dlq.table.name}"
         )
         assert len(result.result_rows) == 1
-        event_json, error, timestamp, metadata_json = result.result_rows[0]
-        record = {
-            "event": orjson.loads(event_json),
-            "error": error,
-            "time": timestamp,
-            "metadata": orjson.loads(metadata_json),
-        }
+        record = dict(zip(result.column_names, result.result_rows[0], strict=True))
+        record["time"] = timestamp = record.pop("toUnixTimestamp(time)")
+        record = {field: record[field] for field in _FIELDS}
+        for field in ("event", "metadata"):
+            record[field] = orjson.loads(record[field])
+        # Named tuples are queryable without JSON functions, and sort.
+        by_node = client.query(
+            f"SELECT count() FROM {ch_dlq.table.name} "
+            "WHERE node.name = {name:String} AND error_kind = '376 CANNOT_PARSE_UUID'",
+            parameters={"name": input_settings.consumer.group_id},
+        )
+        assert by_node.result_rows == [(1,)]
         assert int(started.timestamp()) <= timestamp <= int(finished.timestamp())
     else:
         raw_consumer.subscribe([kafka_output_topic])
@@ -155,14 +182,25 @@ def test_rejected_event_round_trips_through_real_dlq(
             assert len(table) == 1
             payload = encode_arrow(table).payloads()[0]
         record = orjson.loads(payload)
+        if dlq_kind == "kafka-arrow":
+            record["metadata"] = orjson.loads(record["metadata"])
         assert record["time"].endswith("Z")
         timestamp = datetime.fromisoformat(record["time"]).astimezone(UTC)
         assert started.replace(microsecond=0) <= timestamp <= finished
 
-    assert set(record) == {"event", "error", "time", "metadata"}
+    assert list(record) == _FIELDS
     assert record["event"] == events[1]
     assert "376" in record["error"]
-    assert record["metadata"] == {
+    assert record["error_kind"] == "376 CANNOT_PARSE_UUID"
+    assert record["metadata"] == {}
+    assert record["stage"] == "produce"
+    group = input_settings.consumer.group_id
+    assert record["node"] == {
+        "name": group,
+        "group": group,
+        "instance": socket.gethostname(),
+    }
+    assert {k: record[k] for k in ("source", "target")} == {
         "source": {
             "type": "kafka",
             "broker": input_settings.connection.broker,

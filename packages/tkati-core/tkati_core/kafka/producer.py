@@ -1,15 +1,16 @@
 """Kafka producer utilities for writing PyArrow tables as messages."""
 
 import sys
-from datetime import UTC, datetime
+from datetime import datetime
 from itertools import count
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 import orjson
 import pyarrow as pa
 from loguru import logger
 
 from tkati_core._native import EncodedBatch, NativeProducer, encode_arrow
+from tkati_core.dlq import DlqContext, Stage, as_dict, dlq_envelope_table, iso_time
 from tkati_core.producer import Producer as ProducerBase
 from tkati_core.stats import PhaseStats
 from tkati_core.type_mapping import TYPE_MAPPING
@@ -200,29 +201,47 @@ class KafkaProducer(ProducerBase):
         data: pa.Table,
         *,
         error: str,
+        error_kind: str,
         error_time: datetime,
-        metadata: dict[str, Any],
+        stage: Stage,
+        context: DlqContext,
     ) -> None:
         """Enqueue envelopes whose delivery is checked by `flush` or `close`."""
         tag = next(self._dlq_delivery_tags)
         self._pending_dlq_tags.append(tag)
         if self.format == "arrow-batch":
             self.produce_arrow(
-                self._dlq_table(
-                    data, error=error, error_time=error_time, metadata=metadata
+                dlq_envelope_table(
+                    data,
+                    time=error_time,
+                    error=error,
+                    error_kind=error_kind,
+                    stage=stage,
+                    context=context,
                 ),
                 tag=tag,
             )
             return
-        # Metadata can contain arbitrary JSON, including mixed-type arrays.
         # Keep the native event JSON intact to preserve its numeric precision.
-        timestamp = error_time.astimezone(UTC).isoformat(timespec="milliseconds")
+        # JSON can nest `metadata` as an object, unlike Arrow.
+        time = iso_time(error_time)
+        node, source, target = (
+            as_dict(context.node),
+            as_dict(context.source),
+            as_dict(context.target),
+        )
+        metadata = dict(context.metadata)
         self.produce_pylist(
             [
                 {
+                    "time": time,
                     "event": orjson.Fragment(payload),
                     "error": error,
-                    "time": timestamp.replace("+00:00", "Z"),
+                    "error_kind": error_kind,
+                    "node": node,
+                    "stage": stage,
+                    "source": source,
+                    "target": target,
                     "metadata": metadata,
                 }
                 for payload in encode_arrow(data).payloads()

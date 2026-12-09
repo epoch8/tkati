@@ -1,11 +1,11 @@
 """Shared producer interface, implemented by KafkaProducer and ClickhouseProducer."""
 
 from abc import ABC, abstractmethod
-from datetime import UTC, datetime
-from typing import Any
+from datetime import datetime
 
 import pyarrow as pa
 
+from tkati_core.dlq import DlqContext, Stage, dlq_envelope_table
 from tkati_core.settings import OutputSettings
 from tkati_core.stats import PhaseStats
 
@@ -50,42 +50,29 @@ class Producer(ABC):
         data: pa.Table,
         *,
         error: str,
+        error_kind: str,
         error_time: datetime,
-        metadata: dict[str, Any],
+        stage: Stage,
+        context: DlqContext,
     ) -> None:
-        """Send rejected rows with their error, failure time and route.
+        """Send rejected rows, each wrapped in the envelope `tkati_core.dlq`
+        describes.
 
-        `error_time` is an aware datetime captured at the failed insertion.
-        The default envelope keeps `event` and `metadata` nested, honoring
-        the producer's Arrow/JSON format. Backends with a fixed DLQ schema
-        can override this representation. The caller must flush the DLQ
-        before committing the source batch.
+        `error_time` is an aware datetime captured at the failure. The default
+        keeps `event`, `node`, `source` and `target` nested, honoring the
+        producer's Arrow/JSON format, with `metadata` as JSON text. Backends with a fixed DLQ schema can
+        override this representation. The caller must flush the DLQ before
+        committing the source batch.
         """
         self.produce_arrow(
-            self._dlq_table(data, error=error, error_time=error_time, metadata=metadata)
-        )
-
-    @staticmethod
-    def _dlq_table(
-        data: pa.Table,
-        *,
-        error: str,
-        error_time: datetime,
-        metadata: dict[str, Any],
-    ) -> pa.Table:
-        timestamp = error_time.astimezone(UTC).isoformat(timespec="milliseconds")
-        return pa.table(
-            {
-                # Preserve UInt64, timestamps and nested column types:
-                # re-inferring them from data.to_pylist() can overflow.
-                "event": data.to_struct_array(),
-                "error": pa.array([error] * len(data), type=pa.string()),
-                "time": pa.array(
-                    [timestamp.replace("+00:00", "Z")] * len(data),
-                    type=pa.string(),
-                ),
-                "metadata": pa.array([metadata] * len(data)),
-            }
+            dlq_envelope_table(
+                data,
+                time=error_time,
+                error=error,
+                error_kind=error_kind,
+                stage=stage,
+                context=context,
+            )
         )
 
     @abstractmethod
@@ -111,7 +98,7 @@ class Producer(ABC):
 def build_producer(
     settings: OutputSettings,
     dlq_producer: Producer | None = None,
-    dlq_metadata: dict[str, Any] | None = None,
+    dlq_context: DlqContext | None = None,
 ) -> Producer:
     from tkati_core.clickhouse.producer import ClickhouseProducer
     from tkati_core.kafka.producer import KafkaProducer
@@ -123,7 +110,7 @@ def build_producer(
             return ClickhouseProducer.from_output_settings(
                 settings=settings,
                 dlq_producer=dlq_producer,
-                dlq_metadata=dlq_metadata,
+                dlq_context=dlq_context,
             )
         case _:
             raise ValueError(f"Unsupported output settings: {type(settings).__name__}")
