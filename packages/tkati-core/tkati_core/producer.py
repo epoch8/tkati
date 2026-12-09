@@ -1,9 +1,11 @@
 """Shared producer interface, implemented by KafkaProducer and ClickhouseProducer."""
 
 from abc import ABC, abstractmethod
+from datetime import datetime
 
 import pyarrow as pa
 
+from tkati_core.dlq import DlqContext, Stage, dlq_envelope_table
 from tkati_core.settings import OutputSettings
 from tkati_core.stats import PhaseStats
 
@@ -43,6 +45,36 @@ class Producer(ABC):
         tag: int | None = None,
     ) -> None: ...
 
+    def produce_dlq(
+        self,
+        data: pa.Table,
+        *,
+        error: str,
+        error_kind: str,
+        error_time: datetime,
+        stage: Stage,
+        context: DlqContext,
+    ) -> None:
+        """Send rejected rows, each wrapped in the envelope `tkati_core.dlq`
+        describes.
+
+        `error_time` is an aware datetime captured at the failure. The default
+        keeps `event`, `node`, `source` and `target` nested, honoring the
+        producer's Arrow/JSON format, with `metadata` as JSON text. Backends with a fixed DLQ schema can
+        override this representation. The caller must flush the DLQ before
+        committing the source batch.
+        """
+        self.produce_arrow(
+            dlq_envelope_table(
+                data,
+                time=error_time,
+                error=error,
+                error_kind=error_kind,
+                stage=stage,
+                context=context,
+            )
+        )
+
     @abstractmethod
     def wait_delivered(self, tag: int, timeout: float | None = None) -> bool:
         """Wait until every message produced with `tag` is delivered.
@@ -66,6 +98,7 @@ class Producer(ABC):
 def build_producer(
     settings: OutputSettings,
     dlq_producer: Producer | None = None,
+    dlq_context: DlqContext | None = None,
 ) -> Producer:
     from tkati_core.clickhouse.producer import ClickhouseProducer
     from tkati_core.kafka.producer import KafkaProducer
@@ -77,6 +110,7 @@ def build_producer(
             return ClickhouseProducer.from_output_settings(
                 settings=settings,
                 dlq_producer=dlq_producer,
+                dlq_context=dlq_context,
             )
         case _:
             raise ValueError(f"Unsupported output settings: {type(settings).__name__}")

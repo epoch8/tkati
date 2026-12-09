@@ -154,8 +154,8 @@ def test_dlq_split_tokens_do_not_drop_identical_rows_or_duplicate_on_timeout() -
         producer.produce_arrow(pa.table({"uid": ["same", "bad", "same", "same"]}))
 
     assert [uid for rows in committed.values() for uid in rows] == ["same"] * 3
-    dlq.produce_arrow.assert_called_once()
-    assert dlq.produce_arrow.call_args.args[0].column("uid").to_pylist() == ["bad"]
+    dlq.produce_dlq.assert_called_once()
+    assert dlq.produce_dlq.call_args.args[0].column("uid").to_pylist() == ["bad"]
     dlq.flush.assert_called_once()
     sleep.assert_called_once()
     # produce_arrow and the entry to the fallback resend the same full batch.
@@ -288,7 +288,7 @@ def test_fallback_all_succeed() -> None:
     # descent — then the two halves.
     assert ch_client.insert_arrow.call_count == 4
     sleep.assert_not_called()
-    dlq_producer.produce_arrow.assert_not_called()
+    dlq_producer.produce_dlq.assert_not_called()
     dlq_producer.flush.assert_called_once()
 
 
@@ -312,8 +312,8 @@ def test_dlq_single_bad_row() -> None:
 
     assert ch_client.insert_arrow.call_count == 1
     sleep.assert_not_called()
-    dlq_producer.produce_arrow.assert_called_once()
-    sent = dlq_producer.produce_arrow.call_args[0][0]
+    dlq_producer.produce_dlq.assert_called_once()
+    sent = dlq_producer.produce_dlq.call_args[0][0]
     assert len(sent) == 1
 
 
@@ -354,8 +354,8 @@ def test_recursive_descent() -> None:
             deduplication_token="insert-1",
         )
 
-    dlq_producer.produce_arrow.assert_called_once()
-    sent = dlq_producer.produce_arrow.call_args[0][0]
+    dlq_producer.produce_dlq.assert_called_once()
+    sent = dlq_producer.produce_dlq.call_args[0][0]
     assert len(sent) == 1
     assert sent.column("uid")[0].as_py() == "uid-2"
 
@@ -390,10 +390,8 @@ def test_data_error_splits_without_sleeping() -> None:
         producer.produce_arrow(_make_arrow_table(100))
 
     sleep.assert_not_called()
-    dlq_producer.produce_arrow.assert_called_once()
-    assert (
-        dlq_producer.produce_arrow.call_args[0][0].column("uid")[0].as_py() == "uid-7"
-    )
+    dlq_producer.produce_dlq.assert_called_once()
+    assert dlq_producer.produce_dlq.call_args[0][0].column("uid")[0].as_py() == "uid-7"
     dlq_producer.flush.assert_called_once()
 
 
@@ -416,7 +414,7 @@ def test_connection_error_is_retried_then_fails_the_batch() -> None:
             producer.produce_arrow(_make_arrow_table(100))
 
     assert ch_client.insert_arrow.call_count == 3
-    dlq_producer.produce_arrow.assert_not_called()
+    dlq_producer.produce_dlq.assert_not_called()
     dlq_producer.flush.assert_not_called()
 
 
@@ -439,7 +437,7 @@ def test_error_without_a_code_fails_the_batch() -> None:
             producer.produce_arrow(_make_arrow_table(100))
 
     assert ch_client.insert_arrow.call_count == 3
-    dlq_producer.produce_arrow.assert_not_called()
+    dlq_producer.produce_dlq.assert_not_called()
 
 
 def test_non_data_error_mid_descent_aborts_the_whole_descent() -> None:
@@ -471,10 +469,8 @@ def test_non_data_error_mid_descent_aborts_the_whole_descent() -> None:
 
     # uid-0 was isolated and filed before CH went away; uid-2 and uid-3 were
     # never reached as singles.
-    assert dlq_producer.produce_arrow.call_count == 1
-    assert (
-        dlq_producer.produce_arrow.call_args[0][0].column("uid")[0].as_py() == "uid-0"
-    )
+    assert dlq_producer.produce_dlq.call_count == 1
+    assert dlq_producer.produce_dlq.call_args[0][0].column("uid")[0].as_py() == "uid-0"
     dlq_producer.flush.assert_not_called()
 
     # uid-1 still gets its 3 attempts at that node: a blip mid-descent may pass,
@@ -499,7 +495,7 @@ def test_ch_producer_success_no_dlq_call() -> None:
     producer.produce_arrow(arrow_table)
 
     ch_client.insert_arrow.assert_called_once()
-    dlq_producer.produce_arrow.assert_not_called()
+    dlq_producer.produce_dlq.assert_not_called()
     dlq_producer.flush.assert_not_called()
 
 
@@ -516,7 +512,7 @@ def test_ch_producer_failure_with_dlq() -> None:
 
     producer.produce_arrow(arrow_table)
 
-    dlq_producer.produce_arrow.assert_called_once()
+    dlq_producer.produce_dlq.assert_called_once()
     dlq_producer.flush.assert_called_once()
 
 
@@ -620,6 +616,6 @@ def test_ch_producer_does_not_pass_stats_to_its_dlq() -> None:
     )
     producer.produce_arrow(_make_arrow_table(1), stats=stats)
 
-    assert "stats" not in dlq_producer.produce_arrow.call_args.kwargs
+    assert "stats" not in dlq_producer.produce_dlq.call_args.kwargs
     assert "stats" not in dlq_producer.flush.call_args.kwargs
     assert set(stats.phase_sec) == {"producer/deliver"}

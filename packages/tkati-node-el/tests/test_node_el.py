@@ -89,7 +89,7 @@ def test_node_el_valid_flow(
 
     result = ch_client.query(f"SELECT uid, traffic_in, traffic_out FROM {ch_table}")
     assert result.result_rows == [("abc123", 100, 200)]
-    mock_dlq_producer.produce_arrow.assert_not_called()
+    mock_dlq_producer.produce_dlq.assert_not_called()
 
 
 def test_node_el_polars_transform_lands_in_clickhouse(
@@ -133,7 +133,7 @@ def test_node_el_polars_transform_lands_in_clickhouse(
 
     result = ch_client.query(f"SELECT uid, country, traffic_total FROM {ch_table}")
     assert result.result_rows == [("abc123", "US", 4294967296)]
-    mock_dlq_producer.produce_arrow.assert_not_called()
+    mock_dlq_producer.produce_dlq.assert_not_called()
 
 
 def test_node_el_malformed_data(
@@ -185,8 +185,8 @@ def test_ch_producer_isolates_a_bad_row_against_real_clickhouse(
     landed = ch_client.query(f"SELECT toString(uid) FROM {ch_uuid_table} ORDER BY uid")
     assert [row[0] for row in landed.result_rows] == sorted(good)
 
-    mock_dlq_producer.produce_arrow.assert_called_once()
-    sent = mock_dlq_producer.produce_arrow.call_args[0][0]
+    mock_dlq_producer.produce_dlq.assert_called_once()
+    sent = mock_dlq_producer.produce_dlq.call_args[0][0]
     assert sent.column("uid").to_pylist() == ["not-a-uuid"]
 
 

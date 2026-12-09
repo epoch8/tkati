@@ -79,6 +79,17 @@ class PipelineSettings(BaseModel):
         return v
 
 
+class NodeIdentitySettings(BaseModel):
+    """How a node names itself: `[node]` in a node's settings.
+
+    `name`: the node's name in DLQ records' `node.name`. Defaults to the input's
+    consumer group id. A section rather than a top-level field, so a stray
+    `NAME` environment variable cannot set it.
+    """
+
+    name: str | None = None
+
+
 class NodeSettings(TomlBaseSettings):
     """The sections every `SyncNode.from_settings` reads. A node subclasses this
     and adds its own.
@@ -93,6 +104,7 @@ class NodeSettings(TomlBaseSettings):
     dlq: OutputSettings | None = None
     metrics: MetricsSettings = MetricsSettings()
     pipeline: PipelineSettings = PipelineSettings()
+    node: NodeIdentitySettings = NodeIdentitySettings()
 
     @model_validator(mode="after")
     def _dlq_needs_output(self) -> "NodeSettings":

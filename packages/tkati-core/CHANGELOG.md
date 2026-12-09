@@ -1,3 +1,19 @@
+# 0.13.0
+
+* Rejected ClickHouse rows now reach Kafka or ClickHouse DLQs as
+  `{time, event, error, error_kind, node, stage, source, target, metadata}`.
+  `error_kind` is the ClickHouse code and name, to group by; `node` is
+  `{name, group, instance}` (name from the new `[node] name` setting, defaulting
+  to the consumer group; instance is the hostname); `stage` is `parse`,
+  `transform` or `produce`; `metadata` is a free-form JSON object. Kafka uses
+  nested objects with a fixed schema and an ISO UTC timestamp; ClickHouse
+  needs the nine-column table in the README, with `node`, `source` and `target`
+  as named tuples. Failure
+  times are supplied explicitly, and credentials are never copied. Update DLQ
+  readers and tables before deployment.
+* Kafka DLQ delivery timeouts now fail the batch instead of silently completing
+  an untracked flush. DLQ sends are tracked and checked by `flush` and `close`.
+
 # 0.11.0
 
 * ClickHouse clients created from settings no longer generate HTTP sessions,

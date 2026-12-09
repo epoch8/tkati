@@ -43,6 +43,7 @@ from tkati_core.consumer import (
     Consumer,
     build_consumer,
 )
+from tkati_core.dlq import DlqContext, DlqSource, node_identity
 from tkati_core.metrics import MetricsSettings, start_metrics_server
 from tkati_core.producer import PRODUCER_PHASES, Producer, build_producer
 from tkati_core.settings import NodeSettings
@@ -256,7 +257,20 @@ class _NodeBase:
                 if settings.dlq is not None:
                     dlq = build_producer(settings.dlq)
                     built.callback(dlq.close)
-                producer = build_producer(settings.output, dlq_producer=dlq)
+                producer = build_producer(
+                    settings.output,
+                    dlq_producer=dlq,
+                    dlq_context=DlqContext(
+                        node=node_identity(
+                            settings.node.name, settings.input.consumer.group_id
+                        ),
+                        source=DlqSource(
+                            type=settings.input.type,
+                            broker=settings.input.connection.broker,
+                            topic=settings.input.topic.name,
+                        ),
+                    ),
+                )
                 built.callback(producer.close)
             consumer = build_consumer(settings.input)
             built.callback(consumer.close)

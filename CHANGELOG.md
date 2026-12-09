@@ -12,6 +12,21 @@ beyond a package's own generated workflows). Because every package's
 make a package a component of the change — list only packages whose code, tests,
 config or docs changed.
 
+## 0.13.0
+
+### Structured DLQ records for Kafka and ClickHouse [tkati-core, tkati-node-el, repo]
+
+- ClickHouse rows rejected as invalid data now reach the DLQ with the
+  attempted row under `event`, plus the failure time, error, error kind,
+  node identity, failed stage, source, target and metadata. The optional
+  `[node] name` setting defaults to the consumer group.
+- **Breaking:** Update Kafka DLQ readers to use `event.<field>` and migrate
+  ClickHouse DLQ tables to the nine-column schema in the
+  [tkati-core README](packages/tkati-core/README.md) before deploying.
+- Kafka DLQ delivery is tracked through `flush` and `close`. A delivery
+  timeout fails the batch.
+- [DLQ record design](design-docs/2026-12-08-dlq-envelope.md)
+
 ## 0.12.0
 
 ### Duplicate field counters [tkati-node-dedup, repo]
